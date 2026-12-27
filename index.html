@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>石扉の地下 — 一人称ダンジョン試作</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Hiragino Sans", sans-serif; background:#14100c; color:#e8dcc3; }
+  header { padding:10px 16px 4px; display:flex; flex-wrap:wrap; gap:8px; align-items:baseline; }
+  h1 { font-size:20px; margin:0; letter-spacing:.08em; }
+  header p { margin:0; color:#b8a888; font-size:13px; }
+  main { display:flex; flex-wrap:wrap; gap:12px; padding:10px 16px 16px; align-items:flex-start; }
+  #view-wrap { position:relative; flex:1 1 560px; max-width:860px; }
+  canvas#view { width:100%; aspect-ratio:4/3; display:block; background:#000; border:2px solid #5a4632; border-radius:8px; }
+  #overlay { position:absolute; inset:0; display:none; align-items:center; justify-content:center; flex-direction:column; gap:12px;
+             background:rgba(10,6,3,.78); border-radius:8px; text-align:center; padding:16px; }
+  #overlay h2 { margin:0; font-size:28px; }
+  aside { flex:1 1 300px; max-width:420px; display:flex; flex-direction:column; gap:10px; }
+  .panel { background:#211a12; border:1px solid #5a4632; border-radius:8px; padding:10px 12px; }
+  .panel h3 { margin:0 0 8px; font-size:14px; color:#d9c491; }
+  .member { display:grid; grid-template-columns:34px 1fr auto; gap:8px; align-items:center; padding:6px 0; border-top:1px solid #3a2d1e; }
+  .member:first-of-type { border-top:none; }
+  .face { font-size:26px; text-align:center; }
+  .name { font-weight:700; font-size:14px; }
+  .role { color:#b8a888; font-size:12px; }
+  .bars { grid-column:2 / 4; display:grid; gap:3px; }
+  .bar { height:9px; background:#3a2d1e; border-radius:4px; overflow:hidden; position:relative; }
+  .bar > div { height:100%; transition:width .25s; }
+  .hp > div { background:#c0392b; } .mp > div { background:#2e6fc2; } .food > div { background:#c98a2d; }
+  .bar span { position:absolute; right:4px; top:-2px; font-size:10px; color:#fff; text-shadow:0 0 3px #000; }
+  button { background:#3a2c1c; color:#e8dcc3; border:1px solid #7a5f3d; border-radius:6px; padding:7px 10px; cursor:pointer; font-size:13px; }
+  button:hover:not(:disabled) { background:#4d3a24; }
+  button:disabled { opacity:.45; cursor:default; }
+  .atk { position:relative; overflow:hidden; min-width:64px; }
+  .atk .cd { position:absolute; left:0; bottom:0; height:3px; background:#e8c96a; }
+  .row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  #log { height:118px; overflow-y:auto; font-size:13px; line-height:1.55; }
+  #log div { border-top:1px dotted #3a2d1e; padding:2px 0; }
+  #minimap { width:176px; height:176px; display:block; margin:0 auto; background:#0d0a07; border:1px solid #5a4632; border-radius:6px; }
+  #pad { display:grid; grid-template-columns:repeat(3,64px); gap:6px; justify-content:center; }
+  #pad button { height:52px; font-size:18px; }
+  .hint { color:#b8a888; font-size:12px; line-height:1.6; }
+  .inv { font-size:14px; display:flex; gap:14px; flex-wrap:wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>石扉の地下</h1>
+  <p>一人称グリッドダンジョン試作（1フロア）— 西の奥で鉄の鍵を取り、鉄扉の先の階段を目指せ</p>
+</header>
+<main>
+  <div id="view-wrap">
+    <canvas id="view" width="800" height="600"></canvas>
+    <div id="overlay"><h2 id="overlay-title"></h2><p id="overlay-text"></p>
+      <button id="overlay-restart">最初からやり直す</button></div>
+  </div>
+  <aside>
+    <section class="panel"><h3>パーティ（前衛／後衛）</h3><div id="party"></div>
+      <div class="row" style="margin-top:8px">
+        <button id="fireball">🔥 火球 (F)</button>
+        <button id="heal">✨ 治癒 (H)</button>
+      </div>
+    </section>
+    <section class="panel"><h3>所持品</h3>
+      <div class="inv" id="inventory"></div>
+      <div class="row" style="margin-top:8px">
+        <button id="eat">🍖 食料を食べる</button>
+        <button id="drink">🧪 ポーションを飲む</button>
+      </div>
+    </section>
+    <section class="panel"><h3>探索マップ</h3><canvas id="minimap" width="176" height="176"></canvas></section>
+    <section class="panel"><h3>記録</h3><div id="log"></div></section>
+    <section class="panel"><h3>移動</h3>
+      <div id="pad">
+        <button data-act="turnL" aria-label="左回転">⟲</button>
+        <button data-act="fwd" aria-label="前進">▲</button>
+        <button data-act="turnR" aria-label="右回転">⟳</button>
+        <button data-act="left" aria-label="左横移動">◀</button>
+        <button data-act="back" aria-label="後退">▼</button>
+        <button data-act="right" aria-label="右横移動">▶</button>
+      </div>
+      <p class="hint">キー: W/A/S/D 移動、Q/E 回転（矢印キー可）、1〜4 武器攻撃、F 火球、H 治癒。進行は自動セーブされ、再読み込みで続きから再開します。</p>
+      <div class="row">
+        <button id="sound">🔊 効果音: ON</button>
+        <button id="reset">最初からやり直す</button>
+      </div>
+    </section>
+  </aside>
+</main>
+<script>
+"use strict";
+const MAP = [
+  "################",
+  "#......#...#...#",
+  "#.##...#...#.#.#",
+  "#...#......#...#",
+  "#....##.##.#.#.#",
+  "#.###......#...#",
+  "#.....#....#...#",
+  "#.....#....#...#",
+  "#.....#....D..S#",
+  "#..........#...#",
+  "#..#.......#...#",
+  "#..#...###.#...#",
+  "#..#.......#.#.#",
+  "#...##.....#...#",
+  "#P.........#...#",
+  "################",
+];
+const W = MAP[0].length, H = MAP.length;
+const DIRS = [[0,-1],[1,0],[0,1],[-1,0]]; // N E S W
+const SAVE_KEY = "ishido-no-chika-save-v1";
+
+function freshState() {
+  return {
+    status: "playing", // playing | clear | gameover
+    px: 1, py: 14, dir: 0,
+    doorOpen: false,
+    inventory: { key: 0, food: 1, potion: 1, gold: 0 },
+    party: [
+      { name:"ガレス", role:"戦士・前衛", face:"🛡️", hp:42, maxHp:42, mp:4,  maxMp:4,  food:82, atk:9,  cdUntil:0, cdMs:1300 },
+      { name:"ミラ",   role:"盗賊・前衛", face:"🗡️", hp:32, maxHp:32, mp:8,  maxMp:8,  food:78, atk:7,  cdUntil:0, cdMs:950 },
+      { name:"セオ",   role:"魔術師・後衛", face:"🧙", hp:24, maxHp:24, mp:26, maxMp:26, food:74, atk:5,  cdUntil:0, cdMs:1600 },
+      { name:"リーネ", role:"僧侶・後衛", face:"⛪", hp:30, maxHp:30, mp:22, maxMp:22, food:86, atk:6,  cdUntil:0, cdMs:1400 },
+    ],
+    monsters: [
+      { kind:"スライム",   face:"🟢", x:5,  y:8,  hp:16, maxHp:16, atk:4,  moveMs:950,  nextMove:0, nextAtk:0, drop:"food" },
+      { kind:"ゴブリン",   face:"👺", x:9,  y:2,  hp:24, maxHp:24, atk:6,  moveMs:780,  nextMove:0, nextAtk:0, drop:"gold" },
+      { kind:"ゴブリン",   face:"👺", x:2,  y:7,  hp:24, maxHp:24, atk:6,  moveMs:820,  nextMove:0, nextAtk:0, drop:"gold" },
+      { kind:"スライム",   face:"🟢", x:8,  y:13, hp:16, maxHp:16, atk:4,  moveMs:900,  nextMove:0, nextAtk:0, drop:"food" },
+      { kind:"スケルトン", face:"💀", x:13, y:8,  hp:38, maxHp:38, atk:9,  moveMs:860,  nextMove:0, nextAtk:0, drop:"potion" },
+    ],
+    items: [
+      { kind:"key",    face:"🗝️", x:1,  y:1,  taken:false },
+      { kind:"food",   face:"🍖", x:1,  y:3,  taken:false },
+      { kind:"potion", face:"🧪", x:9,  y:6,  taken:false },
+      { kind:"gold",   face:"🪙", x:6,  y:14, taken:false },
+      { kind:"food",   face:"🍖", x:12, y:2,  taken:false },
+      { kind:"potion", face:"🧪", x:14, y:14, taken:false },
+    ],
+    explored: {},
+    startedAt: Date.now(),
+  };
+}
+let S = freshState();
+let soundOn = true, lastMoveAt = 0, lastHungerAt = Date.now(), lastSaveAt = 0;
+
+const $ = id => document.getElementById(id);
+const view = $("view"), vctx = view.getContext("2d");
+const minimap = $("minimap"), mctx = minimap.getContext("2d");
+
+function tileAt(x, y) {
+  if (x < 0 || y < 0 || x >= W || y >= H) return "#";
+  return MAP[y][x];
+}
+function isWall(x, y) {
+  const t = tileAt(x, y);
+  return t === "#" || (t === "D" && !S.doorOpen);
+}
+function monsterAt(x, y) { return S.monsters.find(m => m.hp > 0 && m.x === x && m.y === y); }
+function log(msg) {
+  const el = document.createElement("div");
+  el.textContent = msg;
+  const box = $("log");
+  box.prepend(el);
+  while (box.children.length > 40) box.lastChild.remove();
+}
+let audioCtx = null;
+function beep(freq, dur = 0.09, type = "square", gain = 0.04) {
+  if (!soundOn) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = type; o.frequency.value = freq;
+    g.gain.setValueAtTime(gain, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + dur);
+    o.connect(g).connect(audioCtx.destination);
+    o.start(); o.stop(audioCtx.currentTime + dur);
+  } catch (e) { /* sound is optional */ }
+}
+
+// ---------- save / load ----------
+function save() {
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); lastSaveAt = Date.now(); } catch (e) {}
+}
+function load() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return false;
+    const data = JSON.parse(raw);
+    if (!data || !Array.isArray(data.party) || !Array.isArray(data.monsters)) return false;
+    S = Object.assign(freshState(), data);
+    return true;
+  } catch (e) { return false; }
+}
+function reset() {
+  S = freshState();
+  try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
+  $("log").innerHTML = "";
+  markExplored();
+  log("地下への階段を降りた。鉄扉の先の階段を目指そう。");
+  save(); render();
+}
+
+// ---------- exploration ----------
+function markExplored() {
+  for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+    const x = S.px + dx, y = S.py + dy;
+    if (x >= 0 && y >= 0 && x < W && y < H) S.explored[x + "," + y] = true;
+  }
+}
+
+// ---------- movement ----------
+function tryMove(dx, dy) {
+  if (S.status !== "playing") return;
+  const now = Date.now();
+  if (now - lastMoveAt < 170) return;
+  lastMoveAt = now;
+  const nx = S.px + dx, ny = S.py + dy, t = tileAt(nx, ny);
+  if (t === "D" && !S.doorOpen) {
+    if (S.inventory.key > 0) {
+      S.doorOpen = true;
+      log("🗝️ 鉄の鍵で鉄扉を開けた！");
+      beep(220, 0.18, "triangle", 0.06);
+    } else {
+      log("鉄扉は固く閉ざされている。鍵が必要だ。");
+      beep(120, 0.1);
+    }
+    save(); render(); return;
+  }
+  if (isWall(nx, ny)) { beep(90, 0.06); return; }
+  if (monsterAt(nx, ny)) { log("モンスターが道を塞いでいる！"); beep(140, 0.08); return; }
+  S.px = nx; S.py = ny;
+  beep(180, 0.04, "sine", 0.02);
+  markExplored();
+  pickUp();
+  if (t === "S") {
+    S.status = "clear";
+    log("階段に到達した。フロア制覇！");
+    beep(660, 0.25, "triangle", 0.06);
+  }
+  save(); render();
+}
+function pickUp() {
+  for (const it of S.items) {
+    if (it.taken || it.x !== S.px || it.y !== S.py) continue;
+    it.taken = true;
+    if (it.kind === "key")    { S.inventory.key++;    log("🗝️ 鉄の鍵を手に入れた！"); }
+    if (it.kind === "food")   { S.inventory.food++;   log("🍖 食料を拾った。"); }
+    if (it.kind === "potion") { S.inventory.potion++; log("🧪 ポーションを拾った。"); }
+    if (it.kind === "gold")   { S.inventory.gold += 25; log("🪙 金貨25枚を拾った。"); }
+    beep(880, 0.1, "sine", 0.05);
+  }
+}
+function act(name) {
+  const [fx, fy] = DIRS[S.dir];
+  if (name === "fwd") tryMove(fx, fy);
+  else if (name === "back") tryMove(-fx, -fy);
+  else if (name === "left") tryMove(fy, -fx);
+  else if (name === "right") tryMove(-fy, fx);
+  else if (name === "turnL") { if (S.status === "playing") { S.dir = (S.dir + 3) % 4; markExplored(); save(); render(); } }
+  else if (name === "turnR") { if (S.status === "playing") { S.dir = (S.dir + 1) % 4; markExplored(); save(); render(); } }
+}
+
+// ---------- combat ----------
+function frontMonster() {
+  const [fx, fy] = DIRS[S.dir];
+  return monsterAt(S.px + fx, S.py + fy);
+}
+function damageMonster(m, dmg, label) {
+  m.hp -= dmg;
+  log(label + " " + m.kind + "に" + dmg + "ダメージ" + (m.hp <= 0 ? "。倒した！" : "（残りHP " + m.hp + "）"));
+  beep(m.hp <= 0 ? 520 : 300, 0.1);
+  if (m.hp <= 0) {
+    if (m.drop === "food")   { S.inventory.food++;   log("🍖 食料を落とした。"); }
+    if (m.drop === "potion") { S.inventory.potion++; log("🧪 ポーションを落とした。"); }
+    if (m.drop === "gold")   { S.inventory.gold += 15; log("🪙 金貨15枚を落とした。"); }
+  }
+  save(); render();
+}
+function attack(i) {
+  if (S.status !== "playing") return;
+  const c = S.party[i], now = Date.now();
+  if (c.hp <= 0 || now < c.cdUntil) return;
+  const m = frontMonster();
+  if (!m) { log(c.name + "の攻撃は空を切った。"); return; }
+  c.cdUntil = now + c.cdMs;
+  const backRow = i >= 2;
+  const dmg = Math.max(1, Math.round((c.atk + Math.floor(Math.random() * 5) - 2) * (backRow ? 0.5 : 1)));
+  damageMonster(m, dmg, c.face + " " + c.name + "の攻撃！" + (backRow ? "（後衛のため威力半減）" : ""));
+}
+function fireball() {
+  if (S.status !== "playing") return;
+  const mage = S.party[2];
+  if (mage.hp <= 0) { log("魔術師は倒れている。"); return; }
+  if (mage.mp < 6) { log("MPが足りない（火球はMP6）。"); return; }
+  const [fx, fy] = DIRS[S.dir];
+  let target = null;
+  for (let d = 1; d <= 5; d++) {
+    const x = S.px + fx * d, y = S.py + fy * d;
+    if (isWall(x, y)) break;
+    target = monsterAt(x, y);
+    if (target) break;
+  }
+  if (!target) { log("火球の射線上にモンスターがいない。"); return; }
+  mage.mp -= 6;
+  damageMonster(target, 14 + Math.floor(Math.random() * 7), "🔥 火球が命中！");
+}
+function heal() {
+  if (S.status !== "playing") return;
+  const cleric = S.party[3];
+  if (cleric.hp <= 0) { log("僧侶は倒れている。"); return; }
+  if (cleric.mp < 5) { log("MPが足りない（治癒はMP5）。"); return; }
+  const alive = S.party.filter(c => c.hp > 0);
+  const target = alive.reduce((a, b) => (a.hp / a.maxHp <= b.hp / b.maxHp ? a : b));
+  if (target.hp >= target.maxHp) { log("治癒の必要はない。"); return; }
+  cleric.mp -= 5;
+  const amount = Math.min(target.maxHp - target.hp, 16);
+  target.hp += amount;
+  log("✨ " + target.name + "のHPが" + amount + "回復した。");
+  beep(990, 0.15, "sine", 0.05);
+  save(); render();
+}
+function eat() {
+  if (S.status !== "playing" || S.inventory.food <= 0) return;
+  S.inventory.food--;
+  for (const c of S.party) if (c.hp > 0) c.food = Math.min(100, c.food + 38);
+  log("🍖 食料を分け合った。空腹が和らいだ。");
+  beep(440, 0.1, "sine", 0.04);
+  save(); render();
+}
+function drink() {
+  if (S.status !== "playing" || S.inventory.potion <= 0) return;
+  const alive = S.party.filter(c => c.hp > 0);
+  const target = alive.reduce((a, b) => (a.hp / a.maxHp <= b.hp / b.maxHp ? a : b));
+  if (target.hp >= target.maxHp) { log("ポーションの必要はない。"); return; }
+  S.inventory.potion--;
+  const amount = Math.min(target.maxHp - target.hp, 20);
+  target.hp += amount;
+  log("🧪 " + target.name + "のHPが" + amount + "回復した。");
+  beep(770, 0.12, "sine", 0.05);
+  save(); render();
+}
+
+// ---------- monster AI ----------
+function bfsNextStep(m) {
+  const key = (x, y) => x + "," + y;
+  const prev = new Map([[key(m.x, m.y), null]]);
+  const queue = [[m.x, m.y]];
+  while (queue.length) {
+    const [x, y] = queue.shift();
+    if (x === S.px && y === S.py) {
+      let cur = [x, y], before = prev.get(key(x, y));
+      if (!before) return null;
+      while (before && !(before[0] === m.x && before[1] === m.y)) { cur = before; before = prev.get(key(cur[0], cur[1])); }
+      return cur;
+    }
+    for (const [dx, dy] of DIRS) {
+      const nx = x + dx, ny = y + dy, k = key(nx, ny);
+      if (prev.has(k) || isWall(nx, ny)) continue;
+      if (monsterAt(nx, ny) && !(nx === m.x && ny === m.y)) continue;
+      prev.set(k, [x, y]);
+      queue.push([nx, ny]);
+    }
+  }
+  return null;
+}
+function monsterTick(now) {
+  if (S.status !== "playing") return;
+  let changed = false;
+  for (const m of S.monsters) {
+    if (m.hp <= 0) continue;
+    const dist = Math.abs(m.x - S.px) + Math.abs(m.y - S.py);
+    if (dist > 9) continue; // dormant until the party comes near
+    if (dist === 1) {
+      if (now >= m.nextAtk) {
+        m.nextAtk = now + 1300;
+        const front = S.party.slice(0, 2).filter(c => c.hp > 0);
+        const pool = front.length && Math.random() < 0.8 ? front : S.party.filter(c => c.hp > 0);
+        if (!pool.length) continue;
+        const target = pool[Math.floor(Math.random() * pool.length)];
+        const dmg = Math.max(1, m.atk + Math.floor(Math.random() * 4) - 2);
+        target.hp = Math.max(0, target.hp - dmg);
+        log(m.face + " " + m.kind + "の攻撃！" + target.name + "に" + dmg + "ダメージ" + (target.hp <= 0 ? "。倒れた！" : ""));
+        beep(160, 0.12, "sawtooth", 0.05);
+        changed = true;
+        if (S.party.every(c => c.hp <= 0)) {
+          S.status = "gameover";
+          log("パーティは全滅した…");
+        }
+      }
+    } else if (now >= m.nextMove) {
+      m.nextMove = now + m.moveMs;
+      const step = bfsNextStep(m);
+      if (step && !(step[0] === S.px && step[1] === S.py) && !monsterAt(step[0], step[1])) {
+        m.x = step[0]; m.y = step[1];
+        changed = true;
+      }
+    }
+  }
+  if (changed) { save(); render(); }
+}
+function hungerTick(now) {
+  if (S.status !== "playing" || now - lastHungerAt < 9000) return;
+  lastHungerAt = now;
+  for (const c of S.party) {
+    if (c.hp <= 0) continue;
+    c.food = Math.max(0, c.food - 2);
+    if (c.food === 0) {
+      c.hp = Math.max(0, c.hp - 1);
+      log("🍽️ " + c.name + "は空腹で弱っている。");
+    }
+    c.mp = Math.min(c.maxMp, c.mp + 1);
+  }
+  if (S.party.every(c => c.hp <= 0)) S.status = "gameover";
+  save(); render();
+}
+
+// ---------- rendering ----------
+function shade(hex, f) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = Math.min(255, Math.round(((n >> 16) & 255) * f));
+  const g = Math.min(255, Math.round(((n >> 8) & 255) * f));
+  const b = Math.min(255, Math.round((n & 255) * f));
+  return "rgb(" + r + "," + g + "," + b + ")";
+}
+function drawView(now) {
+  const cw = view.width, ch = view.height;
+  const ceil = vctx.createLinearGradient(0, 0, 0, ch / 2);
+  ceil.addColorStop(0, "#0a0705"); ceil.addColorStop(1, "#2b2118");
+  vctx.fillStyle = ceil; vctx.fillRect(0, 0, cw, ch / 2);
+  const floor = vctx.createLinearGradient(0, ch / 2, 0, ch);
+  floor.addColorStop(0, "#3a2d1e"); floor.addColorStop(1, "#171008");
+  vctx.fillStyle = floor; vctx.fillRect(0, ch / 2, cw, ch / 2);
+
+  const [fx, fy] = DIRS[S.dir];
+  const px = S.px + 0.5, py = S.py + 0.5;
+  const planeX = -fy * 0.66, planeY = fx * 0.66;
+  const flicker = 0.96 + Math.sin(now / 130) * 0.025 + Math.sin(now / 47) * 0.015;
+  const zbuf = new Array(cw).fill(Infinity);
+
+  for (let col = 0; col < cw; col += 2) {
+    const cameraX = 2 * col / cw - 1;
+    const rayX = fx + planeX * cameraX, rayY = fy + planeY * cameraX;
+    let mapX = Math.floor(px), mapY = Math.floor(py);
+    const dDX = rayX === 0 ? Infinity : Math.abs(1 / rayX);
+    const dDY = rayY === 0 ? Infinity : Math.abs(1 / rayY);
+    const stepX = rayX < 0 ? -1 : 1, stepY = rayY < 0 ? -1 : 1;
+    let sideX = rayX < 0 ? (px - mapX) * dDX : (mapX + 1 - px) * dDX;
+    let sideY = rayY < 0 ? (py - mapY) * dDY : (mapY + 1 - py) * dDY;
+    let side = 0, hit = "#";
+    for (let guard = 0; guard < 64; guard++) {
+      if (sideX < sideY) { sideX += dDX; mapX += stepX; side = 0; }
+      else { sideY += dDY; mapY += stepY; side = 1; }
+      if (isWall(mapX, mapY)) { hit = tileAt(mapX, mapY); break; }
+    }
+    const dist = Math.max(0.05, side === 0 ? sideX - dDX : sideY - dDY);
+    zbuf[col] = dist; if (col + 1 < cw) zbuf[col + 1] = dist;
+    const wallH = Math.min(ch * 3, ch / dist);
+    const top = (ch - wallH) / 2;
+    let wallX = side === 0 ? py + dist * rayY : px + dist * rayX;
+    wallX -= Math.floor(wallX);
+    const light = Math.min(1.15, (2.6 / (dist + 1.2)) * flicker) * (side === 1 ? 0.72 : 1);
+    const base = hit === "D" ? "#7a4a22" : "#8a7a63";
+    const segs = 8;
+    for (let s = 0; s < segs; s++) {
+      const brickRow = s % 2 === 0;
+      const mortar = ((wallX * 4 + (brickRow ? 0 : 0.5)) % 1) < 0.06 || s === 0;
+      let f = light * (0.82 + 0.18 * ((mapX * 7 + mapY * 13 + s * 3) % 5) / 4);
+      if (mortar) f *= 0.55;
+      if (hit === "D" && (wallX * 6) % 1 < 0.14) f *= 0.45; // iron bars
+      vctx.fillStyle = shade(base, f);
+      vctx.fillRect(col, top + wallH * s / segs, 2, wallH / segs + 1);
+    }
+  }
+
+  // sprites (monsters, items, stairs), far to near
+  const sprites = [];
+  for (const m of S.monsters) if (m.hp > 0) sprites.push({ x:m.x + .5, y:m.y + .5, face:m.face, label:m.kind, hp:m.hp / m.maxHp, scale:0.92 });
+  for (const it of S.items) if (!it.taken) sprites.push({ x:it.x + .5, y:it.y + .5, face:it.face, label:"", scale:0.42, floor:true });
+  sprites.push({ x:14.5, y:8.5, face:"🪜", label:"階段", scale:0.8, floor:true });
+  const invDet = 1 / (planeX * fy - fx * planeY);
+  for (const sp of sprites) {
+    const relX = sp.x - px, relY = sp.y - py;
+    sp.depth = invDet * (-planeY * relX + planeX * relY);
+    sp.screenX = (cw / 2) * (1 + invDet * (fy * relX - fx * relY) / (sp.depth || 1));
+  }
+  sprites.filter(s => s.depth > 0.15).sort((a, b) => b.depth - a.depth).forEach(sp => {
+    const size = Math.min(ch * 1.6, ch / sp.depth) * sp.scale;
+    const cx = sp.screenX;
+    if (cx < -size || cx > cw + size) return;
+    const centerCol = Math.max(0, Math.min(cw - 1, Math.floor(cx)));
+    if (zbuf[centerCol] < sp.depth - 0.25) return; // hidden behind a wall
+    const groundY = ch / 2 + (ch / sp.depth) / 2;
+    const cy = sp.floor ? groundY - size / 2 : ch / 2 + size * 0.08;
+    const dim = Math.min(1, 2.4 / (sp.depth + 1));
+    vctx.save();
+    vctx.globalAlpha = 0.35 + 0.65 * dim;
+    vctx.font = Math.round(size) + "px serif";
+    vctx.textAlign = "center"; vctx.textBaseline = "middle";
+    vctx.fillText(sp.face, cx, cy);
+    vctx.restore();
+    if (sp.label && sp.depth < 6) {
+      vctx.font = "bold " + Math.max(11, Math.round(size * 0.14)) + "px sans-serif";
+      vctx.textAlign = "center";
+      vctx.fillStyle = "rgba(0,0,0,.55)";
+      const labelY = cy - size / 2 - 8;
+      vctx.fillRect(cx - 34, labelY - 11, 68, 16);
+      vctx.fillStyle = "#f0e2c4";
+      vctx.fillText(sp.label, cx, labelY + 1);
+    }
+    if (sp.hp !== undefined && sp.depth < 6) {
+      const bw = Math.min(90, size * 0.7);
+      vctx.fillStyle = "#3a2d1e"; vctx.fillRect(cx - bw / 2, cy + size / 2 + 4, bw, 6);
+      vctx.fillStyle = "#c0392b"; vctx.fillRect(cx - bw / 2, cy + size / 2 + 4, bw * sp.hp, 6);
+    }
+  });
+
+  const vg = vctx.createRadialGradient(cw/2, ch/2, ch*0.35, cw/2, ch/2, ch*0.95);
+  vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,.55)");
+  vctx.fillStyle = vg; vctx.fillRect(0, 0, cw, ch);
+  const compass = ["北", "東", "南", "西"][S.dir];
+  vctx.font = "bold 15px sans-serif"; vctx.textAlign = "left";
+  vctx.fillStyle = "rgba(0,0,0,.5)"; vctx.fillRect(8, 8, 74, 24);
+  vctx.fillStyle = "#f0e2c4"; vctx.fillText("🧭 " + compass + "向き", 14, 25);
+}
+function drawMinimap() {
+  const cell = minimap.width / W;
+  mctx.clearRect(0, 0, minimap.width, minimap.height);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (!S.explored[x + "," + y]) continue;
+    const t = tileAt(x, y);
+    mctx.fillStyle = t === "#" ? "#5a4632" : t === "D" ? (S.doorOpen ? "#8a6a3d" : "#b03a2e") : t === "S" ? "#2e7d4f" : "#2b2118";
+    mctx.fillRect(x * cell + .5, y * cell + .5, cell - 1, cell - 1);
+  }
+  mctx.fillStyle = "#e8c96a";
+  mctx.beginPath();
+  const cx = (S.px + .5) * cell, cy = (S.py + .5) * cell, [fx, fy] = DIRS[S.dir];
+  mctx.moveTo(cx + fx * cell * .45, cy + fy * cell * .45);
+  mctx.lineTo(cx - fy * cell * .3 - fx * cell * .3, cy + fx * cell * .3 - fy * cell * .3);
+  mctx.lineTo(cx + fy * cell * .3 - fx * cell * .3, cy - fx * cell * .3 - fy * cell * .3);
+  mctx.closePath(); mctx.fill();
+}
+function bar(cls, value, max, label) {
+  const pct = Math.max(0, Math.min(100, value / max * 100));
+  return '<div class="bar ' + cls + '"><div style="width:' + pct + '%"></div><span>' + label + " " + value + "/" + max + "</span></div>";
+}
+function renderParty(now) {
+  $("party").innerHTML = S.party.map((c, i) => {
+    const remain = Math.max(0, c.cdUntil - now);
+    const cdPct = remain > 0 ? remain / c.cdMs * 100 : 0;
+    return '<div class="member"><div class="face">' + (c.hp > 0 ? c.face : "💀") + "</div>" +
+      '<div><div class="name">' + c.name + '</div><div class="role">' + c.role + "</div></div>" +
+      '<button class="atk" data-atk="' + i + '" ' + (c.hp <= 0 || remain > 0 || S.status !== "playing" ? "disabled" : "") + ">攻撃 " + (i + 1) +
+      '<span class="cd" style="width:' + cdPct + '%"></span></button>' +
+      '<div class="bars">' + bar("hp", c.hp, c.maxHp, "HP") + bar("mp", c.mp, c.maxMp, "MP") + bar("food", c.food, 100, "空腹") + "</div></div>";
+  }).join("");
+  document.querySelectorAll("[data-atk]").forEach(b => b.addEventListener("click", () => attack(Number(b.dataset.atk))));
+}
+function render() {
+  const now = Date.now();
+  drawView(now);
+  drawMinimap();
+  renderParty(now);
+  const inv = S.inventory;
+  $("inventory").innerHTML =
+    "<span>🗝️ 鉄の鍵 × " + inv.key + "</span><span>🍖 食料 × " + inv.food + "</span>" +
+    "<span>🧪 ポーション × " + inv.potion + "</span><span>🪙 金貨 " + inv.gold + "</span>";
+  $("eat").disabled = inv.food <= 0 || S.status !== "playing";
+  $("drink").disabled = inv.potion <= 0 || S.status !== "playing";
+  $("fireball").disabled = S.party[2].hp <= 0 || S.party[2].mp < 6 || S.status !== "playing";
+  $("heal").disabled = S.party[3].hp <= 0 || S.party[3].mp < 5 || S.status !== "playing";
+  const overlay = $("overlay");
+  if (S.status === "clear") {
+    overlay.style.display = "flex";
+    $("overlay-title").textContent = "🎉 フロア制覇！";
+    $("overlay-text").textContent = "階段に到達した。金貨 " + inv.gold + " 枚を持ち帰った。";
+  } else if (S.status === "gameover") {
+    overlay.style.display = "flex";
+    $("overlay-title").textContent = "💀 全滅…";
+    $("overlay-text").textContent = "パーティは地下に眠った。";
+  } else {
+    overlay.style.display = "none";
+  }
+}
+
+// ---------- input ----------
+document.addEventListener("keydown", e => {
+  const k = e.key.toLowerCase();
+  const map = { w:"fwd", s:"back", a:"left", d:"right", q:"turnL", e:"turnR",
+                arrowup:"fwd", arrowdown:"back", arrowleft:"turnL", arrowright:"turnR" };
+  if (map[k]) { e.preventDefault(); act(map[k]); }
+  else if (k >= "1" && k <= "4") attack(Number(k) - 1);
+  else if (k === "f") fireball();
+  else if (k === "h") heal();
+});
+document.querySelectorAll("#pad button").forEach(b => b.addEventListener("click", () => act(b.dataset.act)));
+$("fireball").addEventListener("click", fireball);
+$("heal").addEventListener("click", heal);
+$("eat").addEventListener("click", eat);
+$("drink").addEventListener("click", drink);
+$("reset").addEventListener("click", reset);
+$("overlay-restart").addEventListener("click", reset);
+$("sound").addEventListener("click", () => {
+  soundOn = !soundOn;
+  $("sound").textContent = soundOn ? "🔊 効果音: ON" : "🔇 効果音: OFF";
+});
+
+// ---------- main loop ----------
+function frame() {
+  const now = Date.now();
+  monsterTick(now);
+  hungerTick(now);
+  drawView(now);
+  document.querySelectorAll("[data-atk]").forEach((b, i) => {
+    const c = S.party[i], remain = Math.max(0, c.cdUntil - now);
+    b.disabled = c.hp <= 0 || remain > 0 || S.status !== "playing";
+    const cd = b.querySelector(".cd");
+    if (cd) cd.style.width = (remain > 0 ? remain / c.cdMs * 100 : 0) + "%";
+  });
+  if (now - lastSaveAt > 5000 && S.status === "playing") save();
+  requestAnimationFrame(frame);
+}
+const continued = load();
+markExplored();
+log(continued ? "セーブデータを読み込んだ。続きから再開する。" : "地下への階段を降りた。鉄扉の先の階段を目指そう。");
+render();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
