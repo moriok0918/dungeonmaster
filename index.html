@@ -130,7 +130,7 @@ function freshState() {
       { kind:"ゴブリン",   face:"👺", x:9,  y:2,  hp:24, maxHp:24, atk:6,  moveMs:780,  nextMove:0, nextAtk:0, drop:"gold" },
       { kind:"ゴブリン",   face:"👺", x:2,  y:7,  hp:24, maxHp:24, atk:6,  moveMs:820,  nextMove:0, nextAtk:0, drop:"gold" },
       { kind:"スライム",   face:"🟢", x:8,  y:13, hp:16, maxHp:16, atk:4,  moveMs:900,  nextMove:0, nextAtk:0, drop:"food" },
-      { kind:"スケルトン", face:"💀", x:13, y:8,  hp:38, maxHp:38, atk:9,  moveMs:860,  nextMove:0, nextAtk:0, drop:"potion" },
+      { kind:"包帯の剣士", face:"🧟", x:13, y:8,  hp:38, maxHp:38, atk:9,  moveMs:860,  nextMove:0, nextAtk:0, drop:"potion", sprite:"mummy" },
     ],
     items: [
       { kind:"key",    face:"🗝️", x:1,  y:1,  taken:false },
@@ -149,6 +149,21 @@ let soundOn = true, lastMoveAt = 0, lastHungerAt = Date.now(), lastSaveAt = 0;
 
 const $ = id => document.getElementById(id);
 const view = $("view"), vctx = view.getContext("2d");
+
+// Generated assets (from the concept art; see README). Emoji/procedural
+// rendering remains as a fallback until each image has loaded.
+const IMG = {};
+for (const [name, src] of Object.entries({
+  wall: "assets/wall.jpg", door: "assets/door.jpg", torch: "assets/torch.png",
+  mummyIdle: "assets/monster-idle.png", mummyAttack: "assets/monster-attack.png",
+  mummyHurt: "assets/monster-hurt.png",
+})) {
+  const img = new Image();
+  img.src = src;
+  IMG[name] = img;
+}
+function imgReady(img) { return img && img.complete && img.naturalWidth > 0; }
+const TORCHES = [[1.15, 5.5], [10.85, 1.5], [6.5, 9.15], [14.85, 5.5], [1.15, 12.5], [12.15, 8.5]];
 const minimap = $("minimap"), mctx = minimap.getContext("2d");
 
 function tileAt(x, y) {
@@ -192,6 +207,9 @@ function load() {
     const data = JSON.parse(raw);
     if (!data || !Array.isArray(data.party) || !Array.isArray(data.monsters)) return false;
     S = Object.assign(freshState(), data);
+    for (const m of S.monsters) { // migrate saves from before the asset update
+      if (m.kind === "スケルトン") { m.kind = "包帯の剣士"; m.face = "🧟"; m.sprite = "mummy"; }
+    }
     return true;
   } catch (e) { return false; }
 }
@@ -271,6 +289,7 @@ function frontMonster() {
 }
 function damageMonster(m, dmg, label) {
   m.hp -= dmg;
+  m.pose = "hurt"; m.poseUntil = Date.now() + 400;
   log(label + " " + m.kind + "に" + dmg + "ダメージ" + (m.hp <= 0 ? "。倒した！" : "（残りHP " + m.hp + "）"));
   beep(m.hp <= 0 ? 520 : 300, 0.1);
   if (m.hp <= 0) {
@@ -377,6 +396,7 @@ function monsterTick(now) {
     if (dist === 1) {
       if (now >= m.nextAtk) {
         m.nextAtk = now + 1300;
+        m.pose = "attack"; m.poseUntil = now + 500;
         const front = S.party.slice(0, 2).filter(c => c.hp > 0);
         const pool = front.length && Math.random() < 0.8 ? front : S.party.filter(c => c.hp > 0);
         if (!pool.length) continue;
@@ -463,23 +483,45 @@ function drawView(now) {
     let wallX = side === 0 ? py + dist * rayY : px + dist * rayX;
     wallX -= Math.floor(wallX);
     const light = Math.min(1.15, (2.6 / (dist + 1.2)) * flicker) * (side === 1 ? 0.72 : 1);
-    const base = hit === "D" ? "#7a4a22" : "#8a7a63";
-    const segs = 8;
-    for (let s = 0; s < segs; s++) {
-      const brickRow = s % 2 === 0;
-      const mortar = ((wallX * 4 + (brickRow ? 0 : 0.5)) % 1) < 0.06 || s === 0;
-      let f = light * (0.82 + 0.18 * ((mapX * 7 + mapY * 13 + s * 3) % 5) / 4);
-      if (mortar) f *= 0.55;
-      if (hit === "D" && (wallX * 6) % 1 < 0.14) f *= 0.45; // iron bars
-      vctx.fillStyle = shade(base, f);
-      vctx.fillRect(col, top + wallH * s / segs, 2, wallH / segs + 1);
+    const tex = hit === "D" ? IMG.door : IMG.wall;
+    if (imgReady(tex)) {
+      const sx = Math.min(tex.naturalWidth - 1, Math.floor(wallX * tex.naturalWidth));
+      vctx.drawImage(tex, sx, 0, 1, tex.naturalHeight, col, top, 2, wallH);
+      const dark = Math.max(0, Math.min(0.82, 1 - light));
+      if (dark > 0.01) {
+        vctx.fillStyle = "rgba(5,3,2," + dark.toFixed(3) + ")";
+        vctx.fillRect(col, top, 2, wallH);
+      }
+    } else {
+      const base = hit === "D" ? "#7a4a22" : "#8a7a63";
+      const segs = 8;
+      for (let s = 0; s < segs; s++) {
+        const brickRow = s % 2 === 0;
+        const mortar = ((wallX * 4 + (brickRow ? 0 : 0.5)) % 1) < 0.06 || s === 0;
+        let f = light * (0.82 + 0.18 * ((mapX * 7 + mapY * 13 + s * 3) % 5) / 4);
+        if (mortar) f *= 0.55;
+        if (hit === "D" && (wallX * 6) % 1 < 0.14) f *= 0.45; // iron bars
+        vctx.fillStyle = shade(base, f);
+        vctx.fillRect(col, top + wallH * s / segs, 2, wallH / segs + 1);
+      }
     }
   }
 
   // sprites (monsters, items, stairs), far to near
   const sprites = [];
-  for (const m of S.monsters) if (m.hp > 0) sprites.push({ x:m.x + .5, y:m.y + .5, face:m.face, label:m.kind, hp:m.hp / m.maxHp, scale:0.92 });
+  for (const m of S.monsters) if (m.hp > 0) {
+    let img = null;
+    if (m.sprite === "mummy") {
+      const pose = now < (m.poseUntil || 0) ? m.pose : "idle";
+      img = pose === "attack" ? IMG.mummyAttack : pose === "hurt" ? IMG.mummyHurt : IMG.mummyIdle;
+      if (!imgReady(img)) img = null;
+    }
+    sprites.push({ x:m.x + .5, y:m.y + .5, face:m.face, img, label:m.kind, hp:m.hp / m.maxHp, scale:0.92 });
+  }
   for (const it of S.items) if (!it.taken) sprites.push({ x:it.x + .5, y:it.y + .5, face:it.face, label:"", scale:0.42, floor:true });
+  if (imgReady(IMG.torch)) {
+    for (const [tx, ty] of TORCHES) sprites.push({ x:tx, y:ty, face:"🔥", img:IMG.torch, label:"", scale:0.5, torch:true });
+  }
   sprites.push({ x:14.5, y:8.5, face:"🪜", label:"階段", scale:0.8, floor:true });
   const invDet = 1 / (planeX * fy - fx * planeY);
   for (const sp of sprites) {
@@ -494,13 +536,27 @@ function drawView(now) {
     const centerCol = Math.max(0, Math.min(cw - 1, Math.floor(cx)));
     if (zbuf[centerCol] < sp.depth - 0.25) return; // hidden behind a wall
     const groundY = ch / 2 + (ch / sp.depth) / 2;
-    const cy = sp.floor ? groundY - size / 2 : ch / 2 + size * 0.08;
+    const cy = sp.floor ? groundY - size / 2 : sp.torch ? ch / 2 - size * 0.28 : ch / 2 + size * 0.08;
     const dim = Math.min(1, 2.4 / (sp.depth + 1));
     vctx.save();
     vctx.globalAlpha = 0.35 + 0.65 * dim;
-    vctx.font = Math.round(size) + "px serif";
-    vctx.textAlign = "center"; vctx.textBaseline = "middle";
-    vctx.fillText(sp.face, cx, cy);
+    if (sp.img) {
+      const flick = sp.torch ? 1 + Math.sin(now / 90 + sp.x * 7 + sp.y * 13) * 0.03 : 1;
+      const w = size * flick, h = size * flick;
+      const bottom = sp.torch ? cy + h / 2 : groundY;
+      vctx.drawImage(sp.img, cx - w / 2, bottom - h, w, h);
+      if (sp.torch) { // warm glow around the flame
+        const glow = vctx.createRadialGradient(cx, bottom - h * 0.78, 2, cx, bottom - h * 0.78, h * 0.85);
+        glow.addColorStop(0, "rgba(255,160,60,.34)");
+        glow.addColorStop(1, "rgba(255,160,60,0)");
+        vctx.fillStyle = glow;
+        vctx.fillRect(cx - h, bottom - h * 1.7, h * 2, h * 1.9);
+      }
+    } else {
+      vctx.font = Math.round(size) + "px serif";
+      vctx.textAlign = "center"; vctx.textBaseline = "middle";
+      vctx.fillText(sp.face, cx, cy);
+    }
     vctx.restore();
     if (sp.label && sp.depth < 6) {
       vctx.font = "bold " + Math.max(11, Math.round(size * 0.14)) + "px sans-serif";
