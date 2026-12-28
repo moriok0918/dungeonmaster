@@ -43,6 +43,26 @@
   #pad button { height:52px; font-size:18px; }
   .hint { color:#b8a888; font-size:12px; line-height:1.6; }
   .inv { font-size:14px; display:flex; gap:14px; flex-wrap:wrap; }
+  #inv-overlay { position:fixed; inset:0; display:none; align-items:center; justify-content:center;
+                 background:rgba(8,5,2,.82); z-index:20; padding:12px; }
+  #inv-box { background:#241b11; border:2px solid #7a5f3d; border-radius:10px; padding:14px;
+             width:min(760px,100%); max-height:94vh; overflow-y:auto; }
+  #inv-tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px; }
+  #inv-tabs button.active { background:#6b4e2a; border-color:#e8c96a; }
+  #inv-main { display:grid; grid-template-columns:170px 1fr 1fr; gap:14px; }
+  @media (max-width:640px) { #inv-main { grid-template-columns:1fr 1fr; } #inv-left { grid-column:1 / 3; } }
+  #inv-left .face { font-size:52px; }
+  #inv-left .bars { display:grid; gap:4px; margin-top:8px; }
+  .slots { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; }
+  .slot, .cell { background:#171008; border:1px solid #5a4632; border-radius:6px; min-height:58px;
+                 display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px;
+                 font-size:24px; cursor:pointer; padding:4px 2px; text-align:center; }
+  .slot small, .cell small { font-size:10px; color:#b8a888; line-height:1.2; }
+  .slot.empty { opacity:.55; cursor:default; }
+  .body-sil { display:flex; align-items:center; justify-content:center; font-size:64px; opacity:.8; }
+  .pack { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
+  .cell.empty { opacity:.35; cursor:default; }
+  .inv-h { font-size:13px; color:#d9c491; margin:0 0 6px; }
 </style>
 </head>
 <body>
@@ -68,6 +88,7 @@
       <div class="row" style="margin-top:8px">
         <button id="eat">🍖 食料を食べる</button>
         <button id="drink">🧪 ポーションを飲む</button>
+        <button id="open-inv">🎒 装備・リュック (I)</button>
       </div>
     </section>
     <section class="panel"><h3>探索マップ</h3><canvas id="minimap" width="176" height="176"></canvas></section>
@@ -81,7 +102,7 @@
         <button data-act="back" aria-label="後退">▼</button>
         <button data-act="right" aria-label="右横移動">▶</button>
       </div>
-      <p class="hint">キー: W/A/S/D 移動、Q/E 回転（矢印キー可）、1〜4 武器攻撃、F 火球、H 治癒。進行は自動セーブされ、再読み込みで続きから再開します。</p>
+      <p class="hint">キー: W/A/S/D 移動、Q/E 回転（矢印キー可）、1〜4 武器攻撃、F 火球、H 治癒、I 装備・リュック。進行は自動セーブされ、再読み込みで続きから再開します。</p>
       <div class="row">
         <button id="sound">🔊 効果音: ON</button>
         <button id="reset">最初からやり直す</button>
@@ -89,6 +110,22 @@
     </section>
   </aside>
 </main>
+<div id="inv-overlay">
+  <div id="inv-box">
+    <div class="row" style="justify-content:space-between">
+      <h3 style="margin:0;color:#d9c491">装備・リュック</h3>
+      <button id="close-inv">✕ 閉じる (Esc)</button>
+    </div>
+    <p class="hint">開いている間、モンスターの時間は止まります。武器はクリック（またはドラッグ）で右手に装備、食料・ポーションはクリックで選択中のキャラが使います。</p>
+    <div id="inv-tabs"></div>
+    <div id="inv-main">
+      <div id="inv-left"></div>
+      <div><p class="inv-h">装備</p><div class="slots" id="inv-slots"></div></div>
+      <div><p class="inv-h">リュック（共有）</p><div class="pack" id="inv-pack"></div>
+      <p class="hint" id="inv-gold"></p></div>
+    </div>
+  </div>
+</div>
 <script>
 "use strict";
 const MAP = [
@@ -112,18 +149,37 @@ const MAP = [
 const W = MAP[0].length, H = MAP.length;
 const DIRS = [[0,-1],[1,0],[0,1],[-1,0]]; // N E S W
 const SAVE_KEY = "ishido-no-chika-save-v1";
+const ITEM_DEFS = {
+  key:        { name:"鉄の鍵",       face:"🗝️" },
+  food:       { name:"食料",         face:"🍖", usable:"food" },
+  potion:     { name:"ポーション",   face:"🧪", usable:"potion" },
+  broadsword: { name:"ブロードソード", face:"⚔️", slot:"right", atkBonus:4, img:"assets/broadsword.png" },
+  sword:      { name:"ロングソード", face:"🗡️", slot:"right", atkBonus:0 },
+  dagger:     { name:"ダガー",       face:"🔪", slot:"right", atkBonus:0 },
+  staff:      { name:"杖",           face:"🪄", slot:"right", atkBonus:0 },
+  mace:       { name:"メイス",       face:"🔨", slot:"right", atkBonus:0 },
+};
+const SLOT_DEFS = [
+  ["head","頭"], ["neck","首"], ["pouch","袋"],
+  ["right","右手"], null, ["left","左手"],
+  ["torso","胴"], ["legs","脚"], ["feet","足"],
+];
+function emptyEquip(weapon) {
+  return { head:null, neck:null, pouch:null, right:weapon, left:null, torso:null, legs:null, feet:null };
+}
 
 function freshState() {
   return {
     status: "playing", // playing | clear | gameover
     px: 1, py: 14, dir: 0,
     doorOpen: false,
-    inventory: { key: 0, food: 1, potion: 1, gold: 0 },
+    inventory: { gold: 0 },
+    backpack: ["food", "potion"],
     party: [
-      { name:"ガレス", role:"戦士・前衛", face:"🛡️", hp:42, maxHp:42, mp:4,  maxMp:4,  food:82, atk:9,  cdUntil:0, cdMs:1300 },
-      { name:"ミラ",   role:"盗賊・前衛", face:"🗡️", hp:32, maxHp:32, mp:8,  maxMp:8,  food:78, atk:7,  cdUntil:0, cdMs:950 },
-      { name:"セオ",   role:"魔術師・後衛", face:"🧙", hp:24, maxHp:24, mp:26, maxMp:26, food:74, atk:5,  cdUntil:0, cdMs:1600 },
-      { name:"リーネ", role:"僧侶・後衛", face:"⛪", hp:30, maxHp:30, mp:22, maxMp:22, food:86, atk:6,  cdUntil:0, cdMs:1400 },
+      { name:"ガレス", role:"戦士・前衛", face:"🛡️", hp:42, maxHp:42, mp:4,  maxMp:4,  food:82, atk:9,  cdUntil:0, cdMs:1300, equip:emptyEquip("sword") },
+      { name:"ミラ",   role:"盗賊・前衛", face:"🗡️", hp:32, maxHp:32, mp:8,  maxMp:8,  food:78, atk:7,  cdUntil:0, cdMs:950,  equip:emptyEquip("dagger") },
+      { name:"セオ",   role:"魔術師・後衛", face:"🧙", hp:24, maxHp:24, mp:26, maxMp:26, food:74, atk:5,  cdUntil:0, cdMs:1600, equip:emptyEquip("staff") },
+      { name:"リーネ", role:"僧侶・後衛", face:"⛪", hp:30, maxHp:30, mp:22, maxMp:22, food:86, atk:6,  cdUntil:0, cdMs:1400, equip:emptyEquip("mace") },
     ],
     monsters: [
       { kind:"スライム",   face:"🟢", x:5,  y:8,  hp:16, maxHp:16, atk:4,  moveMs:950,  nextMove:0, nextAtk:0, drop:"food" },
@@ -139,6 +195,7 @@ function freshState() {
       { kind:"gold",   face:"🪙", x:6,  y:14, taken:false },
       { kind:"food",   face:"🍖", x:12, y:2,  taken:false },
       { kind:"potion", face:"🧪", x:14, y:14, taken:false },
+      { kind:"broadsword", face:"⚔️", x:10, y:8, taken:false },
     ],
     explored: {},
     startedAt: Date.now(),
@@ -146,6 +203,7 @@ function freshState() {
 }
 let S = freshState();
 let soundOn = true, lastMoveAt = 0, lastHungerAt = Date.now(), lastSaveAt = 0;
+let invOpen = false, invSel = 0;
 
 const $ = id => document.getElementById(id);
 const view = $("view"), vctx = view.getContext("2d");
@@ -156,7 +214,7 @@ const IMG = {};
 for (const [name, src] of Object.entries({
   wall: "assets/wall.jpg", door: "assets/door.jpg", torch: "assets/torch.png",
   mummyIdle: "assets/monster-idle.png", mummyAttack: "assets/monster-attack.png",
-  mummyHurt: "assets/monster-hurt.png",
+  mummyHurt: "assets/monster-hurt.png", broadsword: "assets/broadsword.png",
 })) {
   const img = new Image();
   img.src = src;
@@ -196,6 +254,59 @@ function beep(freq, dur = 0.09, type = "square", gain = 0.04) {
   } catch (e) { /* sound is optional */ }
 }
 
+// ---------- items / equipment ----------
+function countOf(kind) { return S.backpack.filter(k => k === kind).length; }
+function removeOne(kind) {
+  const i = S.backpack.indexOf(kind);
+  if (i >= 0) S.backpack.splice(i, 1);
+  return i >= 0;
+}
+function equipBonus(c) {
+  const w = c.equip && c.equip.right ? ITEM_DEFS[c.equip.right] : null;
+  return w ? (w.atkBonus || 0) : 0;
+}
+function equipFromBackpack(kind) {
+  const def = ITEM_DEFS[kind];
+  if (!def || !def.slot || !removeOne(kind)) return false;
+  const c = S.party[invSel];
+  const old = c.equip[def.slot];
+  c.equip[def.slot] = kind;
+  if (old) S.backpack.push(old);
+  log(c.name + "は" + def.name + "を装備した。" + (def.atkBonus ? "（攻撃力+" + def.atkBonus + "）" : ""));
+  beep(660, 0.08, "sine", 0.04);
+  save(); render(); renderInventory();
+  return true;
+}
+function unequip(slot) {
+  const c = S.party[invSel];
+  const kind = c.equip[slot];
+  if (!kind) return false;
+  c.equip[slot] = null;
+  S.backpack.push(kind);
+  log(c.name + "は" + ITEM_DEFS[kind].name + "を外した。");
+  save(); render(); renderInventory();
+  return true;
+}
+function useItem(kind) {
+  const c = S.party[invSel];
+  if (c.hp <= 0) { log(c.name + "は倒れている。"); return false; }
+  if (kind === "food") {
+    if (c.food >= 100) { log(c.name + "は満腹だ。"); return false; }
+    if (!removeOne(kind)) return false;
+    c.food = Math.min(100, c.food + 38);
+    log("🍖 " + c.name + "は食料を食べた。");
+  } else if (kind === "potion") {
+    if (c.hp >= c.maxHp) { log(c.name + "はポーションの必要はない。"); return false; }
+    if (!removeOne(kind)) return false;
+    const amount = Math.min(c.maxHp - c.hp, 20);
+    c.hp += amount;
+    log("🧪 " + c.name + "のHPが" + amount + "回復した。");
+  } else return false;
+  beep(770, 0.1, "sine", 0.04);
+  save(); render(); renderInventory();
+  return true;
+}
+
 // ---------- save / load ----------
 function save() {
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); lastSaveAt = Date.now(); } catch (e) {}
@@ -209,6 +320,22 @@ function load() {
     S = Object.assign(freshState(), data);
     for (const m of S.monsters) { // migrate saves from before the asset update
       if (m.kind === "スケルトン") { m.kind = "包帯の剣士"; m.face = "🧟"; m.sprite = "mummy"; }
+    }
+    // migrate saves from before the inventory/equipment update
+    if (!Array.isArray(data.backpack)) {
+      const inv = data.inventory || {};
+      S.backpack = [];
+      for (const kind of ["key", "food", "potion"]) {
+        for (let i = 0; i < (inv[kind] || 0); i++) S.backpack.push(kind);
+      }
+      S.inventory = { gold: inv.gold || 0 };
+    }
+    const startWeapons = ["sword", "dagger", "staff", "mace"];
+    S.party.forEach((c, i) => { if (!c.equip) c.equip = emptyEquip(startWeapons[i]); });
+    if (!S.items.some(it => it.kind === "broadsword") &&
+        !S.backpack.includes("broadsword") &&
+        !S.party.some(c => c.equip && c.equip.right === "broadsword")) {
+      S.items.push({ kind:"broadsword", face:"⚔️", x:10, y:8, taken:false });
     }
     return true;
   } catch (e) { return false; }
@@ -238,7 +365,7 @@ function tryMove(dx, dy) {
   lastMoveAt = now;
   const nx = S.px + dx, ny = S.py + dy, t = tileAt(nx, ny);
   if (t === "D" && !S.doorOpen) {
-    if (S.inventory.key > 0) {
+    if (countOf("key") > 0) {
       S.doorOpen = true;
       log("🗝️ 鉄の鍵で鉄扉を開けた！");
       beep(220, 0.18, "triangle", 0.06);
@@ -265,10 +392,11 @@ function pickUp() {
   for (const it of S.items) {
     if (it.taken || it.x !== S.px || it.y !== S.py) continue;
     it.taken = true;
-    if (it.kind === "key")    { S.inventory.key++;    log("🗝️ 鉄の鍵を手に入れた！"); }
-    if (it.kind === "food")   { S.inventory.food++;   log("🍖 食料を拾った。"); }
-    if (it.kind === "potion") { S.inventory.potion++; log("🧪 ポーションを拾った。"); }
+    if (it.kind === "key")    { S.backpack.push("key");    log("🗝️ 鉄の鍵を手に入れた！"); }
+    if (it.kind === "food")   { S.backpack.push("food");   log("🍖 食料を拾った。"); }
+    if (it.kind === "potion") { S.backpack.push("potion"); log("🧪 ポーションを拾った。"); }
     if (it.kind === "gold")   { S.inventory.gold += 25; log("🪙 金貨25枚を拾った。"); }
+    if (it.kind === "broadsword") { S.backpack.push("broadsword"); log("⚔️ ブロードソードを拾った！装備画面（I）で右手に装備できる。"); }
     beep(880, 0.1, "sine", 0.05);
   }
 }
@@ -293,8 +421,8 @@ function damageMonster(m, dmg, label) {
   log(label + " " + m.kind + "に" + dmg + "ダメージ" + (m.hp <= 0 ? "。倒した！" : "（残りHP " + m.hp + "）"));
   beep(m.hp <= 0 ? 520 : 300, 0.1);
   if (m.hp <= 0) {
-    if (m.drop === "food")   { S.inventory.food++;   log("🍖 食料を落とした。"); }
-    if (m.drop === "potion") { S.inventory.potion++; log("🧪 ポーションを落とした。"); }
+    if (m.drop === "food")   { S.backpack.push("food");   log("🍖 食料を落とした。"); }
+    if (m.drop === "potion") { S.backpack.push("potion"); log("🧪 ポーションを落とした。"); }
     if (m.drop === "gold")   { S.inventory.gold += 15; log("🪙 金貨15枚を落とした。"); }
   }
   save(); render();
@@ -307,7 +435,7 @@ function attack(i) {
   if (!m) { log(c.name + "の攻撃は空を切った。"); return; }
   c.cdUntil = now + c.cdMs;
   const backRow = i >= 2;
-  const dmg = Math.max(1, Math.round((c.atk + Math.floor(Math.random() * 5) - 2) * (backRow ? 0.5 : 1)));
+  const dmg = Math.max(1, Math.round((c.atk + equipBonus(c) + Math.floor(Math.random() * 5) - 2) * (backRow ? 0.5 : 1)));
   damageMonster(m, dmg, c.face + " " + c.name + "の攻撃！" + (backRow ? "（後衛のため威力半減）" : ""));
 }
 function fireball() {
@@ -343,19 +471,19 @@ function heal() {
   save(); render();
 }
 function eat() {
-  if (S.status !== "playing" || S.inventory.food <= 0) return;
-  S.inventory.food--;
+  if (S.status !== "playing" || countOf("food") <= 0) return;
+  removeOne("food");
   for (const c of S.party) if (c.hp > 0) c.food = Math.min(100, c.food + 38);
   log("🍖 食料を分け合った。空腹が和らいだ。");
   beep(440, 0.1, "sine", 0.04);
   save(); render();
 }
 function drink() {
-  if (S.status !== "playing" || S.inventory.potion <= 0) return;
+  if (S.status !== "playing" || countOf("potion") <= 0) return;
   const alive = S.party.filter(c => c.hp > 0);
   const target = alive.reduce((a, b) => (a.hp / a.maxHp <= b.hp / b.maxHp ? a : b));
   if (target.hp >= target.maxHp) { log("ポーションの必要はない。"); return; }
-  S.inventory.potion--;
+  removeOne("potion");
   const amount = Math.min(target.maxHp - target.hp, 20);
   target.hp += amount;
   log("🧪 " + target.name + "のHPが" + amount + "回復した。");
@@ -387,7 +515,7 @@ function bfsNextStep(m) {
   return null;
 }
 function monsterTick(now) {
-  if (S.status !== "playing") return;
+  if (S.status !== "playing" || invOpen) return;
   let changed = false;
   for (const m of S.monsters) {
     if (m.hp <= 0) continue;
@@ -423,7 +551,8 @@ function monsterTick(now) {
   if (changed) { save(); render(); }
 }
 function hungerTick(now) {
-  if (S.status !== "playing" || now - lastHungerAt < 9000) return;
+  if (S.status !== "playing" || invOpen) { lastHungerAt = now; return; }
+  if (now - lastHungerAt < 9000) return;
   lastHungerAt = now;
   for (const c of S.party) {
     if (c.hp <= 0) continue;
@@ -518,7 +647,13 @@ function drawView(now) {
     }
     sprites.push({ x:m.x + .5, y:m.y + .5, face:m.face, img, label:m.kind, hp:m.hp / m.maxHp, scale:0.92 });
   }
-  for (const it of S.items) if (!it.taken) sprites.push({ x:it.x + .5, y:it.y + .5, face:it.face, label:"", scale:0.42, floor:true });
+  for (const it of S.items) if (!it.taken) {
+    if (it.kind === "broadsword" && imgReady(IMG.broadsword)) {
+      sprites.push({ x:it.x + .5, y:it.y + .5, face:it.face, img:IMG.broadsword, label:"", scale:0.95, floor:true, wide:true });
+    } else {
+      sprites.push({ x:it.x + .5, y:it.y + .5, face:it.face, label:"", scale:0.42, floor:true });
+    }
+  }
   if (imgReady(IMG.torch)) {
     for (const [tx, ty] of TORCHES) sprites.push({ x:tx, y:ty, face:"🔥", img:IMG.torch, label:"", scale:0.5, torch:true });
   }
@@ -542,7 +677,15 @@ function drawView(now) {
     vctx.globalAlpha = 0.35 + 0.65 * dim;
     if (sp.img) {
       const flick = sp.torch ? 1 + Math.sin(now / 90 + sp.x * 7 + sp.y * 13) * 0.03 : 1;
-      const w = size * flick, h = size * flick;
+      let w = size * flick, h = size * flick;
+      if (sp.wide) { // floor item already drawn with lying-down perspective
+        w = size * 1.5;
+        h = w * sp.img.naturalHeight / sp.img.naturalWidth;
+        vctx.fillStyle = "rgba(0,0,0,.4)";
+        vctx.beginPath();
+        vctx.ellipse(cx, groundY - h * 0.08, w * 0.46, h * 0.34, 0, 0, Math.PI * 2);
+        vctx.fill();
+      }
       const bottom = sp.torch ? cy + h / 2 : groundY;
       vctx.drawImage(sp.img, cx - w / 2, bottom - h, w, h);
       if (sp.torch) { // warm glow around the flame
@@ -622,10 +765,11 @@ function render() {
   renderParty(now);
   const inv = S.inventory;
   $("inventory").innerHTML =
-    "<span>🗝️ 鉄の鍵 × " + inv.key + "</span><span>🍖 食料 × " + inv.food + "</span>" +
-    "<span>🧪 ポーション × " + inv.potion + "</span><span>🪙 金貨 " + inv.gold + "</span>";
-  $("eat").disabled = inv.food <= 0 || S.status !== "playing";
-  $("drink").disabled = inv.potion <= 0 || S.status !== "playing";
+    "<span>🗝️ 鉄の鍵 × " + countOf("key") + "</span><span>🍖 食料 × " + countOf("food") + "</span>" +
+    "<span>🧪 ポーション × " + countOf("potion") + "</span><span>🪙 金貨 " + inv.gold + "</span>" +
+    (countOf("broadsword") ? "<span>⚔️ ブロードソード</span>" : "");
+  $("eat").disabled = countOf("food") <= 0 || S.status !== "playing";
+  $("drink").disabled = countOf("potion") <= 0 || S.status !== "playing";
   $("fireball").disabled = S.party[2].hp <= 0 || S.party[2].mp < 6 || S.status !== "playing";
   $("heal").disabled = S.party[3].hp <= 0 || S.party[3].mp < 5 || S.status !== "playing";
   const overlay = $("overlay");
@@ -642,9 +786,96 @@ function render() {
   }
 }
 
+// ---------- inventory / equipment screen ----------
+function itemIcon(kind) {
+  const def = ITEM_DEFS[kind];
+  if (def.img) return '<img src="' + def.img + '" alt="" style="width:92%;max-height:34px;object-fit:contain;transform:rotate(-18deg)">';
+  return def.face;
+}
+function renderInventory() {
+  if (!invOpen) return;
+  const c = S.party[invSel];
+  $("inv-tabs").innerHTML = S.party.map((m, i) =>
+    '<button data-inv-tab="' + i + '"' + (i === invSel ? ' class="active"' : "") + ">" +
+    (m.hp > 0 ? m.face : "💀") + " " + m.name + "</button>").join("");
+  document.querySelectorAll("[data-inv-tab]").forEach(b =>
+    b.addEventListener("click", () => { invSel = Number(b.dataset.invTab); renderInventory(); }));
+  const weapon = c.equip.right ? ITEM_DEFS[c.equip.right].name : "素手";
+  $("inv-left").innerHTML =
+    '<div class="face">' + (c.hp > 0 ? c.face : "💀") + "</div>" +
+    '<div class="name">' + c.name + '</div><div class="role">' + c.role + "</div>" +
+    '<div class="bars">' + bar("hp", c.hp, c.maxHp, "HP") + bar("mp", c.mp, c.maxMp, "MP") +
+    bar("food", c.food, 100, "空腹") + "</div>" +
+    '<p class="hint">武器: ' + weapon + "<br>攻撃力: " + (c.atk + equipBonus(c)) +
+    (equipBonus(c) ? "（基本" + c.atk + "＋装備" + equipBonus(c) + "）" : "") + "</p>";
+  $("inv-slots").innerHTML = SLOT_DEFS.map(entry => {
+    if (!entry) return '<div class="body-sil">🧍</div>';
+    const [slot, label] = entry;
+    const kind = c.equip[slot];
+    if (!kind) return '<div class="slot empty" data-slot="' + slot + '"><small>' + label + "</small></div>";
+    return '<div class="slot" data-slot="' + slot + '" draggable="true" data-drag-equip="' + slot +
+      '" title="クリックで外す">' + itemIcon(kind) + "<small>" + label + "・" + ITEM_DEFS[kind].name + "</small></div>";
+  }).join("");
+  document.querySelectorAll("[data-slot]").forEach(el => {
+    el.addEventListener("click", () => unequip(el.dataset.slot));
+    el.addEventListener("dragover", e => e.preventDefault());
+    el.addEventListener("drop", e => {
+      e.preventDefault();
+      const kind = e.dataTransfer.getData("text/plain");
+      if (kind && ITEM_DEFS[kind] && ITEM_DEFS[kind].slot === el.dataset.slot) equipFromBackpack(kind);
+    });
+  });
+  document.querySelectorAll("[data-drag-equip]").forEach(el =>
+    el.addEventListener("dragstart", e => e.dataTransfer.setData("text/plain", "equip:" + el.dataset.dragEquip)));
+  // backpack: stack consumables/key, weapons listed individually, 16 cells
+  const cells = [];
+  const seen = {};
+  for (const kind of S.backpack) {
+    if (ITEM_DEFS[kind].slot) cells.push({ kind, count: 1 });
+    else if (seen[kind]) seen[kind].count++;
+    else { seen[kind] = { kind, count: 1 }; cells.push(seen[kind]); }
+  }
+  let packHtml = "";
+  for (let i = 0; i < 16; i++) {
+    const cell = cells[i];
+    if (!cell) { packHtml += '<div class="cell empty"></div>'; continue; }
+    const def = ITEM_DEFS[cell.kind];
+    const hint = def.slot ? "クリックで装備" : def.usable ? "クリックで使う" : "";
+    packHtml += '<div class="cell" data-pack="' + cell.kind + '" draggable="true" title="' + hint + '">' +
+      itemIcon(cell.kind) + "<small>" + def.name + (cell.count > 1 ? " ×" + cell.count : "") + "</small></div>";
+  }
+  $("inv-pack").innerHTML = packHtml;
+  $("inv-gold").textContent = "🪙 金貨 " + S.inventory.gold + " 枚";
+  document.querySelectorAll("[data-pack]").forEach(el => {
+    const kind = el.dataset.pack;
+    el.addEventListener("click", () => {
+      if (ITEM_DEFS[kind].slot) equipFromBackpack(kind);
+      else if (ITEM_DEFS[kind].usable) useItem(kind);
+    });
+    el.addEventListener("dragstart", e => e.dataTransfer.setData("text/plain", kind));
+    el.addEventListener("dragover", e => e.preventDefault());
+    el.addEventListener("drop", e => {
+      e.preventDefault();
+      const data = e.dataTransfer.getData("text/plain");
+      if (data.startsWith("equip:")) unequip(data.slice(6));
+    });
+  });
+}
+function setInvOpen(open) {
+  invOpen = open;
+  $("inv-overlay").style.display = open ? "flex" : "none";
+  if (open) renderInventory();
+}
+
 // ---------- input ----------
 document.addEventListener("keydown", e => {
   const k = e.key.toLowerCase();
+  if (invOpen) {
+    if (k === "escape" || k === "i") setInvOpen(false);
+    else if (k >= "1" && k <= "4") { invSel = Number(k) - 1; renderInventory(); }
+    return;
+  }
+  if (k === "i") { setInvOpen(true); return; }
   const map = { w:"fwd", s:"back", a:"left", d:"right", q:"turnL", e:"turnR",
                 arrowup:"fwd", arrowdown:"back", arrowleft:"turnL", arrowright:"turnR" };
   if (map[k]) { e.preventDefault(); act(map[k]); }
@@ -657,6 +888,8 @@ $("fireball").addEventListener("click", fireball);
 $("heal").addEventListener("click", heal);
 $("eat").addEventListener("click", eat);
 $("drink").addEventListener("click", drink);
+$("open-inv").addEventListener("click", () => setInvOpen(true));
+$("close-inv").addEventListener("click", () => setInvOpen(false));
 $("reset").addEventListener("click", reset);
 $("overlay-restart").addEventListener("click", reset);
 $("sound").addEventListener("click", () => {
